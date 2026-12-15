@@ -13,11 +13,8 @@ ULONGLONG streamingNextCheck{};
 DWORD streamingThread{};
 bool streamingBound{}, streamingFailed{};
 void refreshStreaming(Obj loader) {
-    // GDANINFMKFE is the native full distance-classification request. Update
-    // tests it before PositionDirtyDistance and writes the classifier result
-    // back to the same flag. This neither invokes Update nor moves the player.
     const unsigned char request = 1;
-    memcpy(static_cast<char *>(loader) + 435, &request, 1);
+    memcpy(static_cast<char *>(loader) + api.fieldOffset(streamingDirty), &request, 1);
     log("Native streaming refresh requested; next native Update reclassifies current position");
 }
 Obj streamingTarget(unsigned handle) {
@@ -224,20 +221,22 @@ void bindNativeStreaming() {
              single = api.find("mscorlib.dll", "System", "Single");
         streamingGoClass = go;
         streamingCameraClass = api.find("UnityEngine.CoreModule.dll", "UnityEngine", "Camera");
-        auto field = [](Class owner, const char *name, Class type, int expected) {
+        auto field = [](Class owner, const char *name, Class type, int expected = 0) {
             auto f = healthField(owner, name, !api.isValueType(type));
-            int offset{};
-            memcpy(&offset, static_cast<char *>(f) + 24, 4);
-            if (offset != expected || healthDeclared(f) != type)
+            auto offset = api.fieldOffset(f);
+            auto spec = api.migrationField(owner, name);
+            int width = api.isValueType(type) ? api.instanceSize(type) - 16 : 8;
+            if (!spec || spec->offset != offset || (expected && offset != expected) || healthDeclared(f) != type ||
+                width <= 0 || offset < 16 || offset > api.instanceSize(owner) - width)
                 throw std::runtime_error(std::string("Streaming field changed: ") + name);
             return f;
         };
         streamingDynamicRoot = field(rootClass, "DynamicLoadRoot", go, 152);
         streamingLoaderField = field(streamingDynamicClass, "KKPJPMHFKFL", streamingLoaderClass, 32);
-        streamingConfigField = field(streamingLoaderClass, "GLNPDFLGKJB", streamingConfigClass, 360);
-        streamingLoaderRoot = field(streamingLoaderClass, "<IKFPOMMHHBM>k__BackingField", go, 488);
+        streamingConfigField = field(streamingLoaderClass, "GLNPDFLGKJB", streamingConfigClass);
+        streamingLoaderRoot = field(streamingLoaderClass, "<IKFPOMMHHBM>k__BackingField", go);
         streamingLoaderCamera =
-            field(streamingLoaderClass, "<CLMECPNCKBP>k__BackingField", streamingCameraClass, 480);
+            field(streamingLoaderClass, "<CLMECPNCKBP>k__BackingField", streamingCameraClass);
         auto manager = api.find("Assembly-CSharp.dll", "", "LPFJNJKGPFP"),
              serviceBase = api.find("Assembly-CSharp.dll", "", "BIEPDOIMCMB");
         streamingRegistry = api.field(manager, "FFGIEKMGIPN");
@@ -266,7 +265,7 @@ void bindNativeStreaming() {
             streamingRadiusFields[i] = field(streamingConfigClass, names[i], single, int(16 + i * 4));
         streamingMultiplier = field(streamingConfigClass, "PHHIOPOBBCC", single, 172);
         auto boolean = api.find("mscorlib.dll", "System", "Boolean");
-        streamingDirty = field(streamingLoaderClass, "GDANINFMKFE", boolean, 435);
+        streamingDirty = field(streamingLoaderClass, "GDANINFMKFE", boolean);
         streamingBound = true;
     } catch (const std::exception &ex) {
         streamingBound = false;

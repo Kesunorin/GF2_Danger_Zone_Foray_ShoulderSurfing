@@ -98,8 +98,6 @@ bool applyNativeAttackProjection(Method method, void *data, void *stack) {
     if (healthClass(manager) != attackUiClass || !alive(projection) ||
         healthClass(projection) != trackingCameraClass)
         return false;
-    // Native W2S uses GKMJHHEGAAP / HJPINKNIDEH (+240). GJHOGJMNJFN
-    // (+232) is the UI camera used by the following rectangle conversion.
     // Use the actually observed native W2S camera, not the UI camera.
     auto source = healthRef(manager, attackSourceCamera);
     if (!alive(source) || healthClass(source) != trackingCameraClass)
@@ -190,7 +188,10 @@ void bindNativeAttackProjection() {
         if (!attackUiInstance || !(api.fieldFlags(attackUiInstance) & 16) ||
             healthDeclared(attackUiInstance) != attackUiClass)
             throw std::runtime_error("Attack projection singleton changed");
-        attackSourceCamera = field(attackUiClass, "HJPINKNIDEH", trackingCameraClass, 240);
+        auto sourceSpec = api.migrationField(attackUiClass, "HJPINKNIDEH");
+        if (!sourceSpec || sourceSpec->offset > api.instanceSize(attackUiClass) - 8)
+            throw std::runtime_error("Attack projection camera outside owner");
+        attackSourceCamera = field(attackUiClass, "HJPINKNIDEH", trackingCameraClass, sourceSpec->offset);
         attackProjectionMethod = api.require(attackProjectionClass, "NOFKBPLABMA", 1);
         auto params = reinterpret_cast<const void *(*)(Method, unsigned)>(api.exportAt(0x85));
         auto vector = api.find("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
@@ -204,6 +205,6 @@ void bindNativeAttackProjection() {
         attackProjectionBound = false;
         logError("Optional native attack marker projection unavailable: %s", e.what());
     }
-    log("Native attack marker projection bound=%d; registered model-anchor attack input, native scene camera240 and single UI update",
+    log("Native attack marker projection bound=%d; registered model-anchor attack input, native scene camera and single UI update",
         attackProjectionBound);
 }
