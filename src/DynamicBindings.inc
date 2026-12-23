@@ -93,15 +93,17 @@ inline bool Api::migrationValid(Class c) {
     auto cached = migrationValidated.find(c);
     if (cached != migrationValidated.end())
         return cached->second;
-    auto spec = migrationType(fullName(c), true);
-    bool valid = spec && shape(c) == spec->shape;
+    auto assigned = classMigrations.find(c);
+    auto spec = assigned == classMigrations.end() ? migrationType(fullName(c), true) : assigned->second;
+    bool valid = spec && additiveBindingShape(spec->shape, shape(c));
     migrationValidated[c] = valid;
     return valid;
 }
 inline const MigrationField *Api::migrationField(Class c, const char *name) {
     if (!migrationValid(c))
         return nullptr;
-    auto owner = migrationType(fullName(c), true);
+    auto assigned = classMigrations.find(c);
+    auto owner = assigned == classMigrations.end() ? migrationType(fullName(c), true) : assigned->second;
     for (const auto &entry : migrationFields)
         if (!strcmp(entry.owner, owner->name) && !strcmp(entry.name, name))
             return &entry;
@@ -110,7 +112,8 @@ inline const MigrationField *Api::migrationField(Class c, const char *name) {
 inline const MigrationMethod *Api::migrationMethod(Class c, const char *name, int argc) {
     if (!migrationValid(c))
         return nullptr;
-    auto owner = migrationType(fullName(c), true);
+    auto assigned = classMigrations.find(c);
+    auto owner = assigned == classMigrations.end() ? migrationType(fullName(c), true) : assigned->second;
     const MigrationMethod *found{};
     for (const auto &entry : migrationMethods)
         if (!strcmp(entry.owner, owner->name) && !strcmp(entry.name, name) &&
@@ -127,7 +130,14 @@ inline bool Api::namedClass(Class c, const char *expected) {
     if (!strcmp(className(c), expected) || fullName(c) == expected)
         return true;
     auto migration = migrationType(expected);
-    return migration && fullName(c) == migration->target && migrationValid(c);
+    if (!migration)
+        migration = migrationType(expected, true);
+    if (!migration)
+        return false;
+    std::string logical = migration->name;
+    auto dot = logical.rfind('.');
+    return c == find(migration->image, dot == std::string::npos ? "" : logical.substr(0, dot).c_str(),
+                     dot == std::string::npos ? logical.c_str() : logical.substr(dot + 1).c_str());
 }
 inline Field Api::uniqueReferenceField(Class c, Class type, bool isStatic) {
     Field found{};
@@ -159,8 +169,13 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
     auto image = findImage(imageNameRequested);
     auto found = classFromName(image, ns, name);
     auto spec = bindingsEnabled ? descriptor(requested, imageNameRequested) : nullptr;
+    auto migrationSpec = bindingsEnabled ? migrationType(requested) : nullptr;
+    if (!migrationSpec && bindingsEnabled)
+        migrationSpec = migrationType(requested, true);
+    if (migrationSpec && strcmp(migrationSpec->image, imageNameRequested))
+        migrationSpec = nullptr;
     if (!found && bindingsEnabled) {
-        auto migration = migrationType(requested);
+        auto migration = migrationSpec;
         if (migration && !strcmp(migration->image, imageNameRequested)) {
             std::string target = migration->target;
             auto dot = target.rfind('.');
@@ -185,7 +200,7 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
             }
         }
     }
-    if (!found && !spec) {
+    if (!found && !spec && !migrationSpec) {
         auto count = imageClassCount(image);
         if (count > 100000)
             throw std::runtime_error("Named nested class enumeration bound");
@@ -198,7 +213,23 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
             found = item;
         }
     }
-    if (!found && spec) {
+    if (!found && (spec || migrationSpec)) {
+        // The most recent semantic migration is also a structural catalog.
+        // Its target spelling may change again; do not fall back to the much
+        // older catalog merely because that spelling disappeared.
+        const std::string expectedShape = migrationSpec ? migrationSpec->shape : spec->shape;
+        unsigned expectedFields{}, expectedMethods{};
+        size_t rowStart{};
+        while (rowStart < expectedShape.size()) {
+            if (expectedShape.compare(rowStart, 2, "F:") == 0)
+                ++expectedFields;
+            if (expectedShape.compare(rowStart, 2, "M:") == 0)
+                ++expectedMethods;
+            auto next = expectedShape.find('\n', rowStart);
+            if (next == std::string::npos)
+                break;
+            rowStart = next + 1;
+        }
         auto index = shapeIndexes.find(image);
         if (index == shapeIndexes.end()) {
             std::unordered_map<std::string, std::vector<Class>> candidates;
@@ -231,8 +262,8 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
             auto separator = bucket.first.find(':');
             auto fieldCount = std::stoul(bucket.first.substr(0, separator));
             auto methodCount = std::stoul(bucket.first.substr(separator + 1));
-            if (fieldCount < spec->fieldCount || methodCount < spec->methodCount ||
-                (fieldCount + methodCount + 1) * 100 > (spec->fieldCount + spec->methodCount + 1) * 112)
+            if (fieldCount < expectedFields || methodCount < expectedMethods ||
+                (fieldCount + methodCount + 1) * 100 > (expectedFields + expectedMethods + 1) * 112)
                 continue;
             for (auto candidate : bucket.second) {
                 auto liveShape = classShapes.find(candidate);
@@ -243,7 +274,7 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
                         continue;
                     }
                 }
-                if (!additiveBindingShape(spec->shape, liveShape->second))
+                if (!additiveBindingShape(expectedShape, liveShape->second))
                     continue;
                 if (found)
                     throw std::runtime_error("Ambiguous structural class: " + requested);
@@ -256,6 +287,12 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
     }
     if (!found)
         throw std::runtime_error("Class not found: " + requested);
+    if (migrationSpec) {
+        auto assigned = classMigrations.find(found);
+        if (assigned != classMigrations.end() && assigned->second != migrationSpec)
+            throw std::runtime_error("Different logical migration types share a runtime type: " + requested);
+        classMigrations[found] = migrationSpec;
+    }
     classAliases[key] = found;
     if (spec)
         classSpecs[found] = spec;
@@ -266,6 +303,8 @@ inline bool Api::equivalent(const char *expected, const void *actual) {
     if (current == expected)
         return true;
     auto migration = migrationType(expected);
+    if (!migration)
+        migration = migrationType(expected, true);
     if (migration) {
         auto dot = std::string(expected).rfind('.');
         auto expectedClass = find(migration->image, dot == std::string::npos ? "" : std::string(expected).substr(0, dot).c_str(),
@@ -295,6 +334,8 @@ inline bool Api::equivalent(const char *expected, const void *actual) {
         auto token = text.substr(i, end - i);
         auto tokenSpec = descriptor(token);
         auto tokenMigration = migrationType(token);
+        if (!tokenMigration)
+            tokenMigration = migrationType(token, true);
         if ((tokenSpec || tokenMigration) && coarseBinding(token) != token) {
             auto dot = token.rfind('.');
             auto c = find(tokenSpec ? tokenSpec->image : tokenMigration->image, dot == std::string::npos ? "" : token.substr(0, dot).c_str(),
@@ -329,10 +370,31 @@ inline Field Api::field(Class c, const char *name) {
         auto migration = migrationField(owner, name);
         if (!migration)
             continue;
+        auto valid = [&](Field f) {
+            if (!f || fieldFlags(f) != migration->flags || !equivalent(migration->type, fieldType(f)))
+                return false;
+            auto offset = fieldOffset(f);
+            return migration->flags & 16 ? offset >= 0 :
+                   offset >= 16 && (!instanceSize || offset < instanceSize(owner));
+        };
         auto mapped = fieldRaw(owner, migration->target);
-        if (!mapped || fieldFlags(mapped) != migration->flags || fieldOffset(mapped) != migration->offset ||
-            strcmp(checkedText(typeName(fieldType(mapped))), migration->type))
+        if (mapped && !valid(mapped))
             throw std::runtime_error(std::string("Migration field changed: ") + name);
+        if (!mapped) {
+            void *iter{};
+            unsigned count{};
+            while (auto candidate = fields(owner, &iter)) {
+                if (++count > 512)
+                    throw std::runtime_error("Migration field matching bound");
+                if (stableBinding(migration->target) != stableBinding(fieldName(candidate)) || !valid(candidate))
+                    continue;
+                if (mapped)
+                    throw std::runtime_error(std::string("Ambiguous migrated field: ") + name);
+                mapped = candidate;
+            }
+        }
+        if (!mapped)
+            throw std::runtime_error(std::string("Migration field unavailable: ") + name);
         fieldAliases[key] = mapped;
         ++resolvedFields;
         return mapped;
@@ -395,19 +457,39 @@ inline Method Api::method(Class c, const char *name, int argc) {
         Method mapped{};
         void *iter{};
         const auto params = bindingParameters(migration->params);
-        while (auto candidate = methods(owner, &iter)) {
-            if (strcmp(methodName(candidate), migration->target) || methodParamCount(candidate) != params.size() ||
-                strcmp(typeName(methodResult(candidate)), migration->result))
-                continue;
+        auto valid = [&](Method candidate) {
             unsigned impl{};
-            bool valid = methodFlags(candidate, &impl) == migration->flags;
-            for (unsigned i = 0; valid && i < params.size(); ++i)
-                valid = params[i] == typeName(methodParam(candidate, i));
-            if (!valid)
+            if (methodParamCount(candidate) != params.size() || methodFlags(candidate, &impl) != migration->flags ||
+                !equivalent(migration->result, methodResult(candidate)))
+                return false;
+            for (unsigned i = 0; i < params.size(); ++i)
+                if (!equivalent(params[i].c_str(), methodParam(candidate, i)))
+                    return false;
+            return true;
+        };
+        unsigned count{};
+        bool named{};
+        while (auto candidate = methods(owner, &iter)) {
+            if (++count > 2048)
+                throw std::runtime_error("Migration method matching bound");
+            if (strcmp(methodName(candidate), migration->target))
+                continue;
+            named = true;
+            if (!valid(candidate))
                 continue;
             if (mapped)
                 throw std::runtime_error(std::string("Ambiguous migrated method: ") + name);
             mapped = candidate;
+        }
+        if (!mapped && !named && obfuscatedBinding(migration->target)) {
+            iter = nullptr;
+            while (auto candidate = methods(owner, &iter)) {
+                if (!obfuscatedBinding(methodName(candidate)) || !valid(candidate))
+                    continue;
+                if (mapped)
+                    throw std::runtime_error(std::string("Ambiguous migrated method signature: ") + name);
+                mapped = candidate;
+            }
         }
         if (!mapped)
             throw std::runtime_error(std::string("Migration method changed: ") + name);

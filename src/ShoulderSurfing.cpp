@@ -11,6 +11,8 @@
 #include "KeyBindings.h"
 #include "SettingsPanel.h"
 #include "CursorGate.h"
+#include "MouseLook.h"
+#include "RawMouse.h"
 #include "AdsState.h"
 #include "AdsMagnification.h"
 #include "AdsZoom.h"
@@ -327,7 +329,8 @@ CursorGate captureGate;
 const bool &captured = captureGate.active;
 bool enabled = false, leftShoulder = false;
 float yaw{}, pitch = 12;
-POINT lastMouse{};
+MouseLook mouseLook;
+RawMouseInput rawMouse;
 bool mouseValid{};
 int lastInputFrame = -1, lastCameraFrame = -1, lastStatusFrame = -1;
 bool keyWas[256]{};
@@ -530,11 +533,14 @@ void inputTick() {
         rootHandle = root ? api.handleNew(root, false) : 0;
         log("DarKov scene changed; camera reset");
     }
-    if (!root)
+    if (!root) {
+        rawMouse.buffer.activate(false);
         return;
+    }
     syncCapture();
     commandTick();
     bool focus = foreground();
+    rawMouse.buffer.activate(enabled && captured && focus && !uiBlocked);
     if (!focus) {
         mouseValid = false;
         resetInputState();
@@ -574,20 +580,27 @@ void inputTick() {
     }
     if (!enabled || !captured)
         return;
+    if (!rawMouse.ready()) {
+        static ULONGLONG lastAttach{};
+        auto now = GetTickCount64();
+        if (!lastAttach || now - lastAttach >= 5000) {
+            lastAttach = now;
+            if (rawMouse.attach(GetForegroundWindow()))
+                log("Mouse look Raw Input ready; device motion only, native cursor warps excluded; game messages preserved");
+            else
+                logError("Mouse look Raw Input unavailable: %s; camera rotation waits for hardware input", rawMouse.error);
+        }
+    }
+    rawMouse.buffer.activate(rawMouse.ready() && enabled && captured && foreground() && !uiBlocked);
+    auto hardware = rawMouse.buffer.consume();
     updateOpticState(root);
     updateGameSensitivity();
     updateAdsState();
-    // Mouse is confined (not locked); measure movement before recentering.
-    HWND window = GetForegroundWindow();
-    RECT client{};
-    POINT center{};
-    if (!GetClientRect(window, &client))
-        return;
-    center = {(client.right - client.left) / 2, (client.bottom - client.top) / 2};
-    ClientToScreen(window, &center);
-    POINT p;
-    if (!GetCursorPos(&p))
-        return;
+    if (!mouseValid)
+        mouseLook.reset();
+    PhysicalMouse mouse{GetForegroundWindow()};
+    auto delta = mouseLook.sample(mouse);
+    mouseValid = delta.valid;
     float nativeFactor = cfg.gameSensitivity && nativeSensitivityValid ? nativeSensitivity : 1.f;
     float sensitivity = zoomHeld()
                             ? magnifiedADS(cfg.fov, cfg.adsFov,
@@ -595,14 +608,19 @@ void inputTick() {
                                            effectiveMagnification())
                                   .sensitivity
                             : cfg.sensitivity * cfg.sensitivityMultiplier * nativeFactor;
-    if (mouseValid) {
-        yaw = std::remainder(yaw + (p.x - lastMouse.x) * sensitivity, 360.f);
-        pitch = std::clamp(pitch + (p.y - lastMouse.y) * sensitivity * (cfg.invert ? -1.f : 1.f),
+    if (delta.valid) {
+        yaw = std::remainder(yaw + hardware.x * sensitivity, 360.f);
+        pitch = std::clamp(pitch + hardware.y * sensitivity * (cfg.invert ? -1.f : 1.f),
                            cfg.minPitch, cfg.maxPitch);
     }
-    SetCursorPos(center.x, center.y);
-    lastMouse = center;
-    mouseValid = true;
+    static ULONGLONG lastMouseLog{};
+    auto now = GetTickCount64();
+    if (now - lastMouseLog >= 1000) {
+        lastMouseLog = now;
+        logDebug("Mouse look: raw=%d packets=%u delta=(%ld %ld) cursorDelta=(%ld %ld) valid=%d physical=(%ld %ld) baseline=(%ld %ld) center=(%ld %ld) warp=%d sensitivity=%.4f nativeFactor=%.3f yaw=%.3f pitch=%.3f",
+                 rawMouse.ready(), hardware.packets, hardware.x, hardware.y, delta.x, delta.y, delta.valid, delta.position.x, delta.position.y, delta.baseline.x,
+                 delta.baseline.y, delta.center.x, delta.center.y, delta.recentered, sensitivity, nativeFactor, yaw, pitch);
+    }
 }
 Obj playerIK(Obj root) {
     auto playerRoot = api.read<Obj>(root, rootPlayer);
@@ -1701,9 +1719,9 @@ DWORD WINAPI initialize(void *) {
         directory = path;
         directory = directory.substr(0, directory.find_last_of(L"\\/"));
         iniPath = directory + L"\\GF2ShoulderSurfing.ini";
-        logPath = directory + L"\\GF2ShoulderSurfingV55.log";
+        logPath = directory + L"\\GF2ShoulderSurfingV57.log";
         runtimeLog.configure(logPath);
-        log("GF2 ShoulderSurfing 0.55.0 initialization; scoped managed bindings and runtime layout checks; dynamic runtime APIs, metadata bindings and frame entry; up to two hooks");
+        log("GF2 ShoulderSurfing 0.57.0 initialization; scoped managed bindings and runtime layout checks; dynamic runtime APIs, metadata bindings and frame entry; up to two hooks");
         rejectOtherModVersions();
         loadConfig();
         api.initialize();

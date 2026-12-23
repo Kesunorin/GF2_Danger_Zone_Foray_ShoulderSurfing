@@ -77,6 +77,7 @@ struct Api {
     std::unordered_map<Obj, std::unordered_map<std::string, std::vector<Class>>> shapeIndexes;
     std::unordered_map<Class, std::string> classShapes;
     std::unordered_map<Class, bool> migrationValidated;
+    std::unordered_map<Class, const MigrationType *> classMigrations;
     FARPROC exportAt(unsigned index) {
         if (!exportResolver)
             throw std::runtime_error("Runtime API resolver not initialized");
