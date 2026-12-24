@@ -78,7 +78,8 @@ inline std::string Api::shape(Class c) {
 }
 inline const MigrationType *Api::migrationType(const std::string &name, bool target) {
     const MigrationType *found{};
-    for (const auto &entry : migrationTypes) {
+    for (size_t i{}; i < typeMigrationCount; ++i) {
+        const auto &entry = typeMigrations[i];
         if (name != (target ? entry.target : entry.name))
             continue;
         if (found && strcmp(found->name, entry.name))
@@ -104,9 +105,11 @@ inline const MigrationField *Api::migrationField(Class c, const char *name) {
         return nullptr;
     auto assigned = classMigrations.find(c);
     auto owner = assigned == classMigrations.end() ? migrationType(fullName(c), true) : assigned->second;
-    for (const auto &entry : migrationFields)
+    for (size_t i{}; i < fieldMigrationCount; ++i) {
+        const auto &entry = fieldMigrations[i];
         if (!strcmp(entry.owner, owner->name) && !strcmp(entry.name, name))
             return &entry;
+    }
     return nullptr;
 }
 inline const MigrationMethod *Api::migrationMethod(Class c, const char *name, int argc) {
@@ -115,13 +118,15 @@ inline const MigrationMethod *Api::migrationMethod(Class c, const char *name, in
     auto assigned = classMigrations.find(c);
     auto owner = assigned == classMigrations.end() ? migrationType(fullName(c), true) : assigned->second;
     const MigrationMethod *found{};
-    for (const auto &entry : migrationMethods)
+    for (size_t i{}; i < methodMigrationCount; ++i) {
+        const auto &entry = methodMigrations[i];
         if (!strcmp(entry.owner, owner->name) && !strcmp(entry.name, name) &&
             int(bindingParameters(entry.params).size()) == argc) {
             if (found)
                 throw std::runtime_error(std::string("Ambiguous migration overload: ") + name);
             found = &entry;
         }
+    }
     return found;
 }
 inline bool Api::namedClass(Class c, const char *expected) {
@@ -213,6 +218,8 @@ inline Class Api::find(const char *imageNameRequested, const char *ns, const cha
             found = item;
         }
     }
+    if (!found && migrationSpec && externalProfile)
+        throw std::runtime_error("External binding type changed: " + requested);
     if (!found && (spec || migrationSpec)) {
         // The most recent semantic migration is also a structural catalog.
         // Its target spelling may change again; do not fall back to the much
@@ -380,7 +387,7 @@ inline Field Api::field(Class c, const char *name) {
         auto mapped = fieldRaw(owner, migration->target);
         if (mapped && !valid(mapped))
             throw std::runtime_error(std::string("Migration field changed: ") + name);
-        if (!mapped) {
+        if (!mapped && !externalProfile) {
             void *iter{};
             unsigned count{};
             while (auto candidate = fields(owner, &iter)) {
@@ -481,7 +488,7 @@ inline Method Api::method(Class c, const char *name, int argc) {
                 throw std::runtime_error(std::string("Ambiguous migrated method: ") + name);
             mapped = candidate;
         }
-        if (!mapped && !named && obfuscatedBinding(migration->target)) {
+        if (!mapped && !named && !externalProfile && obfuscatedBinding(migration->target)) {
             iter = nullptr;
             while (auto candidate = methods(owner, &iter)) {
                 if (!obfuscatedBinding(methodName(candidate)) || !valid(candidate))
@@ -569,6 +576,71 @@ inline Method Api::requireTyped(Class c, const char *name, const std::vector<con
             return found;
     }
     throw std::runtime_error(std::string("Typed method unavailable: ") + name);
+}
+inline void Api::loadProfile(const std::filesystem::path &path) {
+    if (externalProfile || !classMigrations.empty() || !fieldAliases.empty() || !methodAliases.empty())
+        throw std::runtime_error("Cannot replace active runtime bindings");
+    externalProfile = BindingProfile::load(path);
+    typeMigrations = externalProfile->types.data(); typeMigrationCount = externalProfile->types.size();
+    fieldMigrations = externalProfile->fields.data(); fieldMigrationCount = externalProfile->fields.size();
+    methodMigrations = externalProfile->methods.data(); methodMigrationCount = externalProfile->methods.size();
+    validateProfile();
+}
+inline void Api::validateProfile() {
+    if (!externalProfile || !bindingsEnabled)
+        throw std::runtime_error("External profile requires validated runtime ABI");
+    std::unordered_map<std::string, Class> owners;
+    // Verify all declared targets, including bindings used by optional features,
+    // before any hooks can be installed. Never recover a stale external target.
+    for (const auto &t : externalProfile->types) {
+        auto image = findImage(t.image);
+        std::string target = t.target;
+        auto dot = target.rfind('.');
+        auto c = classFromName(image, dot == std::string::npos ? "" : target.substr(0, dot).c_str(),
+                               dot == std::string::npos ? target.c_str() : target.substr(dot + 1).c_str());
+        if (!c) {
+            auto count = imageClassCount(image);
+            if (count > 100000) throw std::runtime_error("Profile class enumeration bound");
+            for (unsigned i{}; i < count; ++i) {
+                auto candidate = imageClass(image, i);
+                if (!candidate || fullName(candidate) != target) continue;
+                if (c) throw std::runtime_error("Ambiguous external type: " + target);
+                c = candidate;
+            }
+        }
+        if (!c || fullName(c) != target || shape(c) != t.shape)
+            throw std::runtime_error("External type metadata changed: " + target);
+        owners.emplace(t.name, c);
+        classMigrations[c] = &t;
+        migrationValidated[c] = true;
+        classAliases[std::string(t.image) + ":" + t.name] = c;
+        classAliases[std::string(t.image) + ":" + t.target] = c;
+    }
+    for (const auto &f : externalProfile->fields) {
+        auto c = owners.at(f.owner);
+        auto current = fieldRaw(c, f.target);
+        if (!current || fieldFlags(current) != f.flags || fieldOffset(current) != f.offset ||
+            std::strcmp(checkedText(typeName(fieldType(current))), f.type) ||
+            (!(f.flags & 16) && (f.offset < 16 || f.offset >= instanceSize(c))))
+            throw std::runtime_error(std::string("External field metadata changed: ") + f.owner + "." + f.name);
+    }
+    for (const auto &m : externalProfile->methods) {
+        auto c = owners.at(m.owner);
+        const auto params = bindingParameters(m.params);
+        void *iterator{}; unsigned count{}, matches{};
+        while (auto current = methods(c, &iterator)) {
+            if (++count > 2048) throw std::runtime_error("Profile method enumeration bound");
+            if (std::strcmp(checkedText(methodName(current)), m.target) || methodParamCount(current) != params.size()) continue;
+            unsigned impl{};
+            if (methodFlags(current, &impl) != m.flags || std::strcmp(checkedText(typeName(methodResult(current))), m.result)) continue;
+            bool valid = true;
+            for (unsigned i{}; i < params.size(); ++i)
+                if (params[i] != checkedText(typeName(methodParam(current, i)))) valid = false;
+            if (valid) ++matches;
+        }
+        if (matches != 1)
+            throw std::runtime_error(std::string("External method metadata changed or ambiguous: ") + m.owner + "." + m.name);
+    }
 }
 inline void Api::validateAbi() {
     const auto vector = find("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");

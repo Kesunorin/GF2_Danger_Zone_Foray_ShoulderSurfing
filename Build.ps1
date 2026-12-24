@@ -1,8 +1,11 @@
-﻿param([string]$MsvcRoot = $env:VCToolsInstallDir, [string]$SdkRoot = $env:WindowsSdkDir, [string]$SdkVersion = $env:WindowsSDKVersion)
+﻿param([string]$MsvcRoot = $env:VCToolsInstallDir, [string]$SdkRoot = $env:WindowsSdkDir, [string]$SdkVersion = $env:WindowsSDKVersion, [string]$OutputDir = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
-$outDir = Join-Path $projectRoot 'build'
-New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+$outDir = if ($OutputDir) { [IO.Path]::GetFullPath($OutputDir) } else { Join-Path $projectRoot 'build' }
+$taskTemp = Join-Path $projectRoot '.cache/temp'
+New-Item -ItemType Directory -Path $outDir,$taskTemp -Force | Out-Null
+$env:TEMP = $taskTemp
+$env:TMP = $taskTemp
 if (!$MsvcRoot -or !$SdkRoot) { throw 'Use an x64 Visual Studio developer shell, or supply -MsvcRoot and -SdkRoot.' }
 if (!$SdkVersion) {
     $SdkVersion = (Get-ChildItem -LiteralPath (Join-Path $SdkRoot 'Include') -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
@@ -20,9 +23,15 @@ $native = Join-Path $projectRoot 'vendor/minhook/src'
 $sources = @((Join-Path $projectRoot 'src/ShoulderSurfing.cpp'), "$native/buffer.c", "$native/hook.c", "$native/trampoline.c", "$native/hde/hde64.c")
 Push-Location -LiteralPath $outDir
 try {
-    & $compiler @flags /LD @sources "/Fe:$($release.Dll)" /link @libs user32.lib gdi32.lib
+    & $compiler @flags /LD @sources "/Fe:$($release.Dll)" /link @libs user32.lib gdi32.lib /MAP
     if ($LASTEXITCODE -ne 0) { throw 'DLL build failed' }
     & $compiler @flags (Join-Path $projectRoot 'src/Loader.cpp') '/Fe:GF2Attach.exe' /link @libs
     if ($LASTEXITCODE -ne 0) { throw 'Loader build failed' }
+    & $compiler @flags /LD (Join-Path $projectRoot 'src/BindingDump.cpp') "$native/hde/hde64.c" '/Fe:GF2BindingDump.dll' /link @libs
+    if ($LASTEXITCODE -ne 0) { throw 'Metadata collector build failed' }
+    $ini = Join-Path $outDir 'GF2ShoulderSurfing.ini'
+    $defaultIni = Join-Path $projectRoot 'GF2ShoulderSurfing.ini'
+    if (!(Test-Path -LiteralPath $ini) -and (Test-Path -LiteralPath $defaultIni)) { Copy-Item -LiteralPath $defaultIni -Destination $ini }
 } finally { Pop-Location }
+& (Join-Path $projectRoot 'update/Build-Matcher.ps1') -OutputDir $outDir
 Write-Host "Build complete: $outDir"

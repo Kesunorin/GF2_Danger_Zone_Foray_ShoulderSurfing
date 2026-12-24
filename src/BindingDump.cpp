@@ -32,11 +32,19 @@ void collectMetadata() {
     try {
         api.initialize();
         auto domain = api.domainGet();
-        if (!domain)
-            throw std::runtime_error("Runtime metadata not initialized; retry after game loading");
+        const auto deadline = GetTickCount64() + 120000;
+        while (!domain && GetTickCount64() < deadline) { Sleep(250); domain = api.domainGet(); }
+        if (!domain) throw std::runtime_error("Runtime metadata startup timed out");
         thread = api.threadAttach(domain);
         if (!thread)
             throw std::runtime_error("Metadata thread attachment failed");
+        while (true) {
+            try { api.find("Assembly-CSharp.dll", "GF.DarKov", "DarKovGameRoot"); break; }
+            catch (const std::exception &) {
+                if (GetTickCount64() >= deadline) throw;
+                Sleep(250);
+            }
+        }
         // Reuse the production API and value-layout checks. The only allocated
         // object is the small disposable Vector3[] ABI fixture.
         api.validateAbi();
@@ -44,6 +52,7 @@ void collectMetadata() {
         if (!file)
             throw std::runtime_error("Cannot create metadata output");
         file << "{\"schema\":1,\"pid\":" << GetCurrentProcessId()
+             << ",\"processBirth\":" << runtime::BindingProfile::processBirth()
              << ",\"gameWrites\":false,\"gameplayMethodsInvoked\":false,\"interpreterMetadataCompiled\":false,\"classes\":[";
         bool first = true;
         for (const auto imageName : {"Assembly-CSharp.dll", "StaticTable.dll"}) {

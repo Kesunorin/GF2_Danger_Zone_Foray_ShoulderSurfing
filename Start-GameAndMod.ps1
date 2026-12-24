@@ -1,9 +1,9 @@
-param([int]$TimeoutSeconds = 180, [switch]$WaitOnFailure)
+﻿param([int]$TimeoutSeconds = 180, [switch]$WaitOnFailure)
 $ErrorActionPreference = 'Stop'
 
 # Shared by the launcher, manual attach, build and package scripts.
 function Get-ModRelease {
-    return [pscustomobject]@{ Version = '0.58.0'; Dll = 'GF2ShoulderSurfingV58.dll' }
+    return [pscustomobject]@{ Version = '0.59.0'; Dll = 'GF2ShoulderSurfingV59.dll' }
 }
 
 function Write-LauncherLog([string]$Message) {
@@ -89,8 +89,8 @@ function Wait-ModReady($Game, [string]$LogPath, [long]$Offset, [datetime]$Deadli
     throw "等待模组 READY 超时。请查看 $LogPath，确认登录或资源更新已完成；不要重复加载。"
 }
 
-function Invoke-ModAttach([int]$GameId) {
-    & (Join-Path $PSScriptRoot 'Attach-Mod.ps1') -GamePid $GameId | ForEach-Object { Write-LauncherLog ([string]$_) }
+function Invoke-ModAttach([int]$GameId, [int]$WaitSeconds = 180) {
+    & (Join-Path $PSScriptRoot 'Attach-Mod.ps1') -GamePid $GameId -TimeoutSeconds $WaitSeconds | ForEach-Object { Write-LauncherLog ([string]$_) }
     if (!$?) { throw '加载脚本失败。' }
 }
 
@@ -105,7 +105,7 @@ function Invoke-OneClickStartup {
         if (!(Test-Path -LiteralPath $dll) -or !(Test-Path -LiteralPath (Join-Path $build 'GF2Attach.exe'))) { throw '缺少模组 DLL 或加载器，请使用完整发布包。' }
         $executable = Get-InstalledGameExecutable
         Write-LauncherLog "版本=$($release.Version) 游戏=$executable"
-        Write-LauncherLog '加载后校验当前运行时接口、ABI 和绑定；以当前进程的 READY 为准。'
+        Write-LauncherLog '首次加载前自动采集和语义匹配；加载后校验接口、ABI 和全部绑定，以当前进程 READY 为准。'
         $game = Get-TargetGame $executable
         if (!$game) {
             Write-LauncherLog '正在启动游戏……'
@@ -127,7 +127,7 @@ function Invoke-OneClickStartup {
         } else {
             if (Test-Path -LiteralPath $logPath) { $offset = (Get-Item -LiteralPath $logPath).Length }
             Write-LauncherLog "开始加载 $($release.Dll)，PID=$($game.Id)。"
-            Invoke-ModAttach $game.Id
+            Invoke-ModAttach $game.Id ([Math]::Max(1, [int][Math]::Ceiling(($deadline - (Get-Date)).TotalSeconds)))
         }
         Wait-ModReady $game $logPath $offset $deadline
         Write-LauncherLog "SUCCESS：模组 READY，PID=$($game.Id)。F7 开启肩视角，F10 设置。"

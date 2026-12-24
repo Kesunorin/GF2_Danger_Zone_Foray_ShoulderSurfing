@@ -13,6 +13,7 @@
 #include "BindingCatalog.h"
 #include "BindingMigration.h"
 #include "BindingShape.h"
+#include "BindingProfile.h"
 #include "EventBindings.h"
 namespace runtime {
 using Obj = void *;
@@ -78,6 +79,15 @@ struct Api {
     std::unordered_map<Class, std::string> classShapes;
     std::unordered_map<Class, bool> migrationValidated;
     std::unordered_map<Class, const MigrationType *> classMigrations;
+    std::unique_ptr<BindingProfile> externalProfile;
+    const MigrationType *typeMigrations = migrationTypes;
+    size_t typeMigrationCount = std::size(migrationTypes);
+    const MigrationField *fieldMigrations = migrationFields;
+    size_t fieldMigrationCount = std::size(migrationFields);
+    const MigrationMethod *methodMigrations = migrationMethods;
+    size_t methodMigrationCount = std::size(migrationMethods);
+    void loadProfile(const std::filesystem::path &path);
+    void validateProfile();
     FARPROC exportAt(unsigned index) {
         if (!exportResolver)
             throw std::runtime_error("Runtime API resolver not initialized");

@@ -1719,9 +1719,9 @@ DWORD WINAPI initialize(void *) {
         directory = path;
         directory = directory.substr(0, directory.find_last_of(L"\\/"));
         iniPath = directory + L"\\GF2ShoulderSurfing.ini";
-        logPath = directory + L"\\GF2ShoulderSurfingV58.log";
+        logPath = directory + L"\\GF2ShoulderSurfingV59.log";
         runtimeLog.configure(logPath);
-        log("GF2 ShoulderSurfing 0.58.0 initialization; scoped managed bindings and runtime layout checks; dynamic runtime APIs, metadata bindings and frame entry; up to two hooks");
+        log("GF2 ShoulderSurfing 0.59.0 initialization; scoped managed bindings and runtime layout checks; dynamic runtime APIs, metadata bindings and frame entry; up to two hooks");
         rejectOtherModVersions();
         loadConfig();
         api.initialize();
@@ -1758,6 +1758,10 @@ DWORD WINAPI initialize(void *) {
             }
         }
         api.validateAbi();
+        api.loadProfile(std::filesystem::path(directory) / L"GF2ShoulderSurfing.bindings");
+        log("External semantic bindings validated: types=%zu fields=%zu methods=%zu assembly=%s",
+            api.typeMigrationCount, api.fieldMigrationCount, api.methodMigrationCount,
+            api.externalProfile->assemblyHash.c_str());
         log("Runtime ABI validated; APIs standard=%u fingerprint=%u; structural catalog=%zu classes",
             api.exportResolver->standardCount, api.exportResolver->fingerprintCount, api.catalogCount);
         rootClass = api.find("Assembly-CSharp.dll", "GF.DarKov", "DarKovGameRoot");
