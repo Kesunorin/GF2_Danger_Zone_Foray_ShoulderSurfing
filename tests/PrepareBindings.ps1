@@ -28,6 +28,10 @@ function Invoke-BindingCollector($Game,$Build,$Run,$Deadline) {
 }
 function Invoke-BindingMatcher($Matcher,$Baseline,$Metadata,$Assembly,$Output,$Report,$GameId,$Birth,$Hash) {
     $script:MatcherCalls++
+    # Matcher's production CLI owns capture validation; keep that boundary in
+    # this orchestration adapter instead of reintroducing launcher JSON parsing.
+    $capture=[IO.File]::ReadAllText($Metadata)|ConvertFrom-Json
+    if(!$capture.complete -or $capture.pid -ne $GameId -or $capture.processBirth -ne $Birth){throw 'Invalid capture lifetime'}
     if($script:Scenario -eq 'ambiguous'){throw 'Ambiguous required method'}
     [IO.File]::WriteAllText($Output,'verified-profile')
     $result=@{success=$true;format='profile';pid=$GameId;processBirth=$Birth;assemblySha256=$Hash;counts=@{types=51;fields=79;methods=10}}

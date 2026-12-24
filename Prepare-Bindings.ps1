@@ -73,13 +73,13 @@ function Prepare-ModBindings($Game, [string]$Build, [datetime]$Deadline) {
     Assert-BindingGame $Game $birth
     $run = Join-Path $PSScriptRoot ('.cache/bindings/' + $Game.Id + '-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $run -Force | Out-Null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     Write-Host "正在自动采集并匹配当前游戏绑定，PID=$($Game.Id)……"
     $metadata = Invoke-BindingCollector $Game $Build $run $Deadline
-    $capture = [IO.File]::ReadAllText($metadata, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    if (!$capture.complete -or $capture.pid -ne $Game.Id -or $capture.processBirth -ne $birth) {
-        throw "当前进程元数据校验失败：$($capture.error)；报告目录：$run"
-    }
-    $capture = $null
+    Write-Host ("元数据采集完成，耗时 {0:F1} 秒；正在语义匹配……" -f $timer.Elapsed.TotalSeconds)
+    # The matcher parses this large capture once and checks complete, PID and
+    # process birth before issuing a profile. PowerShell reads only its small
+    # verified report; materializing the same class graph here costs ~25 s.
     Assert-BindingGame $Game $birth
     $assembly = Get-BindingManagedAssembly $Game.Path
     $hash = (Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -96,6 +96,8 @@ function Prepare-ModBindings($Game, [string]$Build, [datetime]$Deadline) {
         throw '游戏资源在匹配期间发生变化，已停止加载；请完成更新后重试。'
     }
     Publish-BindingProfile $generated (Join-Path $Build 'GF2ShoulderSurfing.bindings') $run
+    $timer.Stop()
     Write-Host "自动匹配成功：类型=$($result.counts.types) 字段=$($result.counts.fields) 方法=$($result.counts.methods)。DLL 无需重新编译。"
+    Write-Host ("采集和匹配总耗时 {0:F1} 秒。" -f $timer.Elapsed.TotalSeconds)
     Write-Host "匹配报告：$report"
 }
