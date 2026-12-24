@@ -48,11 +48,46 @@ void collectMetadata() {
         // Reuse the production API and value-layout checks. The only allocated
         // object is the small disposable Vector3[] ABI fixture.
         api.validateAbi();
+        std::string cacheError;
+        const auto candidate = directory / L"bindings.candidate";
+        if (std::filesystem::exists(candidate)) {
+            try {
+                // A cache never bypasses live ABI or complete metadata checks.
+                // The launcher separately verifies all source/resource hashes.
+                api.loadProfile(candidate);
+                std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+                if (!file) throw std::runtime_error("Cannot write cache verification");
+                file << "{\"schema\":1,\"pid\":" << GetCurrentProcessId()
+                     << ",\"processBirth\":" << runtime::BindingProfile::processBirth()
+                     << ",\"cacheValidated\":true,\"complete\":true,\"assemblySha256\":"
+                     << quote(api.externalProfile->assemblyHash)
+                     << ",\"counts\":{\"types\":" << api.typeMigrationCount
+                     << ",\"fields\":" << api.fieldMigrationCount << ",\"methods\":" << api.methodMigrationCount
+                     << "},\"gameWrites\":false,\"gameplayMethodsInvoked\":false,\"interpreterMetadataCompiled\":false}";
+                file.close();
+                if (!file) throw std::runtime_error("Cache verification write failed");
+                std::filesystem::rename(temporary, output);
+                api.threadDetach(thread); thread = nullptr;
+                return;
+            } catch (const std::exception &e) {
+                cacheError = e.what();
+                // A rejected candidate must not leave any dangling aliases or
+                // partial validation state in the subsequent full collection.
+                api.classMigrations.clear(); api.migrationValidated.clear();
+                api.classAliases.clear(); api.classSpecs.clear();
+                api.fieldAliases.clear(); api.methodAliases.clear();
+                api.externalProfile.reset();
+                api.typeMigrations = runtime::migrationTypes; api.typeMigrationCount = std::size(runtime::migrationTypes);
+                api.fieldMigrations = runtime::migrationFields; api.fieldMigrationCount = std::size(runtime::migrationFields);
+                api.methodMigrations = runtime::migrationMethods; api.methodMigrationCount = std::size(runtime::migrationMethods);
+            }
+        }
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         if (!file)
             throw std::runtime_error("Cannot create metadata output");
         file << "{\"schema\":1,\"pid\":" << GetCurrentProcessId()
              << ",\"processBirth\":" << runtime::BindingProfile::processBirth()
+             << ",\"cacheValidated\":false,\"cacheRejected\":" << quote(cacheError)
              << ",\"gameWrites\":false,\"gameplayMethodsInvoked\":false,\"interpreterMetadataCompiled\":false,\"classes\":[";
         bool first = true;
         for (const auto imageName : {"Assembly-CSharp.dll", "StaticTable.dll"}) {

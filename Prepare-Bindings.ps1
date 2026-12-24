@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'BindingCache.ps1')
 
 function Get-BindingManagedAssembly([string]$Executable) {
     $base = Join-Path (Split-Path -Parent $Executable) 'GF2_Exilium_Data/LocalCache/Data/ClientRes_Windows'
@@ -30,6 +31,8 @@ function Invoke-BindingCollector($Game, [string]$Build, [string]$Run, [datetime]
     New-Item -ItemType Directory -Path $collectorDir -Force | Out-Null
     $dll = Join-Path $collectorDir 'GF2BindingDump.dll'
     Copy-Item -LiteralPath (Join-Path $Build 'GF2BindingDump.dll') -Destination $dll
+    $candidate = Join-Path $Run 'bindings.candidate'
+    if (Test-Path -LiteralPath $candidate) { Copy-Item -LiteralPath $candidate -Destination $collectorDir }
     if (@($Game.Modules | Where-Object ModuleName -eq 'GF2BindingDump.dll').Count) {
         throw '元数据采集器仍在运行，请等待它完成后重试。'
     }
@@ -74,6 +77,10 @@ function Prepare-ModBindings($Game, [string]$Build, [datetime]$Deadline) {
     $run = Join-Path $PSScriptRoot ('.cache/bindings/' + $Game.Id + '-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $run -Force | Out-Null
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $identity = Get-BindingIdentity $Game $Build
+    $candidate = Join-Path $run 'bindings.candidate'
+    $cached = Read-BindingCache $identity $candidate $Game.Id $birth
+    if ($cached) { Write-Host '游戏和模组文件未变化，正在复核缓存绑定……' }
     Write-Host "正在自动采集并匹配当前游戏绑定，PID=$($Game.Id)……"
     $metadata = Invoke-BindingCollector $Game $Build $run $Deadline
     Write-Host ("元数据采集完成，耗时 {0:F1} 秒；正在语义匹配……" -f $timer.Elapsed.TotalSeconds)
@@ -81,21 +88,30 @@ function Prepare-ModBindings($Game, [string]$Build, [datetime]$Deadline) {
     # process birth before issuing a profile. PowerShell reads only its small
     # verified report; materializing the same class graph here costs ~25 s.
     Assert-BindingGame $Game $birth
-    $assembly = Get-BindingManagedAssembly $Game.Path
-    $hash = (Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash.ToLowerInvariant()
+    $assembly = $identity.Assembly
+    $hash = $identity.Hash
     $generated = Join-Path $run 'bindings.generated'
     $report = Join-Path $run 'matching.json'
-    Invoke-BindingMatcher $matcher $baseline $metadata $assembly $generated $report $Game.Id $birth $hash
+    $verification = Read-CachedBindingVerification $metadata $Game.Id $birth $hash
+    if ($verification) {
+        if (!$cached) { throw 'Collector verified an unrequested cache' }
+        Copy-Item -LiteralPath $candidate -Destination $generated
+        $result = @{ success=$true; format='profile'; pid=$Game.Id; processBirth=$birth; assemblySha256=$hash;
+            counts=$verification.counts; cache=$true; liveMetadataVerified=$true }
+        [IO.File]::WriteAllText($report,($result | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
+    } else {
+        Invoke-BindingMatcher $matcher $baseline $metadata $assembly $generated $report $Game.Id $birth $hash
+    }
     $result = [IO.File]::ReadAllText($report, [Text.Encoding]::UTF8) | ConvertFrom-Json
     if (!$result.success -or $result.format -ne 'profile' -or $result.pid -ne $Game.Id -or
         $result.processBirth -ne $birth -or $result.assemblySha256 -ne $hash -or
         !(Test-Path -LiteralPath $generated -PathType Leaf)) { throw "自动匹配结果校验失败：$report" }
     Assert-BindingGame $Game $birth
-    if ((Get-BindingManagedAssembly $Game.Path) -ne $assembly -or
-        (Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
+    if ((Get-BindingIdentity $Game $Build).Key -ne $identity.Key) {
         throw '游戏资源在匹配期间发生变化，已停止加载；请完成更新后重试。'
     }
     Publish-BindingProfile $generated (Join-Path $Build 'GF2ShoulderSurfing.bindings') $run
+    Save-BindingCache $identity $generated
     $timer.Stop()
     Write-Host "自动匹配成功：类型=$($result.counts.types) 字段=$($result.counts.fields) 方法=$($result.counts.methods)。DLL 无需重新编译。"
     Write-Host ("采集和匹配总耗时 {0:F1} 秒。" -f $timer.Elapsed.TotalSeconds)

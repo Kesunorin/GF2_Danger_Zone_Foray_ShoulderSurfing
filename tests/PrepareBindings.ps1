@@ -11,6 +11,8 @@ New-Item -ItemType Directory -Path $build,(Join-Path $build 'matcher'),(Join-Pat
 foreach($name in @('matcher/GF2BindingMatcher.exe','matcher/baseline.json','GF2BindingDump.dll','GF2Attach.exe')) {
     [IO.File]::WriteAllText((Join-Path $build $name), 'fixture')
 }
+foreach($name in @((Get-ModRelease).Dll)){[IO.File]::WriteAllText((Join-Path $build $name),'fixture')}
+foreach($name in @('GameAssembly.dll','UnityPlayer.dll')){[IO.File]::WriteAllText((Join-Path $root $name),'native fixture')}
 $old = Join-Path $resources 'old/Codes/Assembly-CSharp.dll.bytes'
 $assembly = Join-Path $resources 'new/Codes/Assembly-CSharp.dll.bytes'
 [IO.File]::WriteAllText($old,'older'); (Get-Item $old).LastWriteTimeUtc=(Get-Date).ToUniversalTime().AddDays(-1)
@@ -23,8 +25,13 @@ function Invoke-BindingCollector($Game,$Build,$Run,$Deadline) {
     $script:CollectorCalls++;$script:Run=$Run
     $path=Join-Path $Run 'metadata.json'
     $capture=@{complete=$true;pid=$Game.Id;processBirth=$Game.StartTime.ToUniversalTime().ToFileTimeUtc()}
+    if($script:Scenario -eq 'cached'){
+        $capture.cacheValidated=$true;$capture.counts=@{types=51;fields=79;methods=10}
+        $capture.assemblySha256=(Get-BindingIdentity $Game $Build).Hash
+    }
+    if($script:Scenario -eq 'cache-reject'){$capture.cacheValidated=$false}
     if($script:Scenario -eq 'wrong-capture'){$capture.pid=78}
-    [IO.File]::WriteAllText($path,($capture|ConvertTo-Json));return $path
+    [IO.File]::WriteAllText($path,($capture|ConvertTo-Json -Depth 4));return $path
 }
 function Invoke-BindingMatcher($Matcher,$Baseline,$Metadata,$Assembly,$Output,$Report,$GameId,$Birth,$Hash) {
     $script:MatcherCalls++
@@ -56,6 +63,16 @@ try {
     Prepare-ModBindings $game $build ((Get-Date).AddSeconds(10))
     Assert ([IO.File]::ReadAllText($target) -eq 'verified-profile') 'Successful profile was not published'
     Assert ([IO.File]::ReadAllText((Join-Path $script:Run 'bindings.previous')) -eq 'previous-profile') 'Previous profile was not backed up'
+    function Read-BindingCache($Identity,$Target,$GameId,$Birth){
+        if($script:Scenario -in @('cached','cache-reject')){[IO.File]::WriteAllText($Target,'cached-profile');return $true}
+        return $false
+    }
+    $calls=$script:MatcherCalls;$script:Scenario='cached'
+    Prepare-ModBindings $game $build ((Get-Date).AddSeconds(10))
+    Assert ($script:MatcherCalls -eq $calls -and [IO.File]::ReadAllText($target) -eq 'cached-profile') 'Verified cache reran semantic matching or failed publication'
+    $script:Scenario='cache-reject'
+    Prepare-ModBindings $game $build ((Get-Date).AddSeconds(10))
+    Assert ($script:MatcherCalls -eq $calls+1 -and [IO.File]::ReadAllText($target) -eq 'verified-profile') 'Rejected cache did not run full matching'
     foreach($scenario in @('ambiguous','wrong-capture','wrong-report','changed-resource','restart','loaded')) {
         $script:Scenario=$scenario;$game.HasExited=$false;$script:Loaded=@()
         if($scenario -eq 'loaded'){$script:Loaded=@('loaded-mod')}
