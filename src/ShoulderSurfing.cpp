@@ -1719,9 +1719,9 @@ DWORD WINAPI initialize(void *) {
         directory = path;
         directory = directory.substr(0, directory.find_last_of(L"\\/"));
         iniPath = directory + L"\\GF2ShoulderSurfing.ini";
-        logPath = directory + L"\\GF2ShoulderSurfingV57.log";
+        logPath = directory + L"\\GF2ShoulderSurfingV58.log";
         runtimeLog.configure(logPath);
-        log("GF2 ShoulderSurfing 0.57.0 initialization; scoped managed bindings and runtime layout checks; dynamic runtime APIs, metadata bindings and frame entry; up to two hooks");
+        log("GF2 ShoulderSurfing 0.58.0 initialization; scoped managed bindings and runtime layout checks; dynamic runtime APIs, metadata bindings and frame entry; up to two hooks");
         rejectOtherModVersions();
         loadConfig();
         api.initialize();
